@@ -17,6 +17,11 @@
 //      entao arquivo esquecido de uma execucao passada nao produz falso positivo.
 //
 //  Quem chama: memop_init(), que e o caminho obrigatorio de qualquer alocacao.
+//
+//  LIST of every copy (xplat_instance_list): only the one that comes later knows of the duplicate,
+//  and the main program is almost always the first. So each copy also joins a common list: on
+//  Windows, a second mapping (the first keeps its size, so that an older copy still detects); on
+//  POSIX, one more record at the end of the same file.
 
 #ifndef _WIN32
   #define _GNU_SOURCE   /* dladdr/Dl_info: precisa vir ANTES de qualquer include */
@@ -47,6 +52,8 @@ typedef struct
 }
 XplatInstanceRec;
 
+#define XPLAT_INSTANCE_MAX 16   // beyond this the list stops growing
+
 // Marcador de identidade: cada copia da biblioteca tem o SEU, em endereco proprio. E o unico
 // jeito confiavel de dizer "esta copia e diferente daquela".
 static const char g_self_marker = 0;
@@ -65,7 +72,16 @@ static int  g_fatal =                  // duplicata aborta? padrao: sim em Debug
 #ifdef XPLATBASE_WIN
 // Handles mantidos ABERTOS de proposito pela vida do processo: eles seguram o objeto nomeado
 // vivo. Fechar aqui apagaria o registro e a segunda instancia passaria despercebida.
-static HANDLE g_map, g_lock;
+static HANDLE g_map, g_lock, g_list_map;
+
+typedef struct
+{
+    uint32           Abi;
+    volatile LONG    Count;     // written AFTER the item: a reader does not need the mutex
+    XplatInstanceRec Item[XPLAT_INSTANCE_MAX];
+}
+XplatInstanceList;
+static XplatInstanceList* g_list;
 #else
 static int g_fd = -1;
 static char g_path[128];
@@ -108,6 +124,35 @@ static void instance_report(void)
 
 // ---- registro por plataforma ------------------------------------------------
 #ifdef XPLATBASE_WIN
+static void list_add_rec(uint32 abi, uint64 identity, const char* module)
+{
+    LONG n = g_list->Count, i;
+    for (i = 0; i < n; i++)     // module unloaded and loaded again in the same place
+        if (g_list->Item[i].Identity == identity && strcmp(g_list->Item[i].Module, module) == 0) return;
+    if (n >= XPLAT_INSTANCE_MAX) return;
+    g_list->Item[n].Abi      = abi;
+    g_list->Item[n].Identity = identity;
+    memcpy(g_list->Item[n].Module, module, sizeof(g_list->Item[n].Module));
+    InterlockedExchange(&g_list->Count, n + 1);
+}
+
+// With the mutex held, once the first copy is known.
+static void instance_list_join(unsigned long pid)
+{
+    char name[160];
+    sprintf_s(name, sizeof(name), "Local\\xplatbase.instances.%lu", pid);
+    g_list_map = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(XplatInstanceList), name);
+    if (g_list_map) g_list = (XplatInstanceList*)MapViewOfFile(g_list_map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(XplatInstanceList));
+    if (!g_list) return;
+    if (g_list->Count == 0)
+    {
+        g_list->Abi = XPLAT_INSTANCE_ABI;
+        // the first one may be of a version that does not know the list
+        if (g_duplicate) list_add_rec(g_first.AbiVersion, g_first.Identity, g_first.Module);
+    }
+    list_add_rec(XPLAT_INSTANCE_ABI, (uint64)(uintptr_t)&g_self_marker, g_my_module);
+}
+
 static void instance_register_os(void)
 {
     char name[160], lock[160];
@@ -147,16 +192,31 @@ static void instance_register_os(void)
             UnmapViewOfFile(rec);
         }
     }
+    instance_list_join(pid);
 
     if (g_lock) ReleaseMutex(g_lock);
 }
 
 static void instance_release_os(void)
 {
+    if (g_list)     { UnmapViewOfFile(g_list);  g_list     = NULL; }
+    if (g_list_map) { CloseHandle(g_list_map);  g_list_map = NULL; }
     if (g_map)  { CloseHandle(g_map);  g_map  = NULL; }
     if (g_lock) { CloseHandle(g_lock); g_lock = NULL; }
 }
 #else
+// Adds this copy at the end of the file of the first (the loader already serializes module loading).
+static void instance_list_join(const XplatInstanceRec* me)
+{
+    XplatInstanceRec r;
+    int n = 0, fd = open(g_path, O_RDWR | O_APPEND);
+    if (fd < 0) return;
+    while (read(fd, &r, sizeof(r)) == (ssize_t)sizeof(r))
+        if (++n >= XPLAT_INSTANCE_MAX || (r.Identity == me->Identity && strcmp(r.Module, me->Module) == 0)) { close(fd); return; }
+    { ssize_t w = write(fd, me, sizeof(*me)); (void)w; }
+    close(fd);
+}
+
 static void instance_register_os(void)
 {
     XplatInstanceRec rec;
@@ -187,6 +247,12 @@ static void instance_register_os(void)
         g_first.AbiVersion = rec.Abi;
         g_first.Identity   = rec.Identity;
         snprintf(g_first.Module, sizeof(g_first.Module), "%s", rec.Module);
+
+        memset(&rec, 0, sizeof(rec));
+        rec.Abi      = XPLAT_INSTANCE_ABI;
+        rec.Identity = (uint64)(uintptr_t)&g_self_marker;
+        snprintf(rec.Module, sizeof(rec.Module), "%s", g_my_module);
+        instance_list_join(&rec);
     }
     close(g_fd);
     g_fd = -1;
@@ -301,6 +367,83 @@ const char* xplat_instance_module(void)
 {
     if (!g_registered) instance_fill_module();
     return g_my_module;
+}
+
+uint64 xplat_instance_id(void)
+{
+    return (uint64)(uintptr_t)&g_self_marker;
+}
+
+int xplat_instance_list(XplatInstanceInfo* out, int max)
+{
+    int n = 0;
+    xplat_instance_register();
+#ifdef XPLATBASE_WIN
+    if (g_list)
+    {
+        int i;
+        n = (int)InterlockedCompareExchange(&g_list->Count, 0, 0);
+        for (i = 0; i < n && i < max; i++)
+        {
+            out[i].AbiVersion = g_list->Item[i].Abi;
+            out[i].Identity   = g_list->Item[i].Identity;
+            memcpy(out[i].Module, g_list->Item[i].Module, sizeof(out[i].Module));
+        }
+    }
+#else
+    {
+        XplatInstanceRec r;
+        int fd = g_path[0] ? open(g_path, O_RDONLY) : -1;
+        if (fd >= 0)
+        {
+            while (n < XPLAT_INSTANCE_MAX && read(fd, &r, sizeof(r)) == (ssize_t)sizeof(r))
+            {
+                if (n < max)
+                {
+                    out[n].AbiVersion = r.Abi;
+                    out[n].Identity   = r.Identity;
+                    memcpy(out[n].Module, r.Module, sizeof(out[n].Module));
+                }
+                n++;
+            }
+            close(fd);
+        }
+    }
+#endif
+    if (n == 0)     // the system did not let it register: at least this one exists
+    {
+        n = 1;
+        if (max > 0)
+        {
+            out[0].AbiVersion = XPLAT_INSTANCE_ABI;
+            out[0].Identity   = xplat_instance_id();
+            memcpy(out[0].Module, g_my_module, sizeof(out[0].Module));
+        }
+    }
+    return n;
+}
+
+const char* xplat_instance_text(const XplatInstanceInfo* i, char* out, int cap)
+{
+    const char* file = i->Module, *p;
+    uint64 base = 0;
+    if (!out || cap <= 0) return "";
+    for (p = i->Module; *p; p++) if (*p == '/' || *p == '\\') file = p + 1;
+#ifdef XPLATBASE_WIN
+    {
+        HMODULE h = 0;
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               (LPCSTR)(uintptr_t)i->Identity, &h) && h) base = (uint64)(uintptr_t)h;
+    }
+#else
+    {
+        Dl_info info;
+        if (dladdr((void*)(uintptr_t)i->Identity, &info) && info.dli_fbase) base = (uint64)(uintptr_t)info.dli_fbase;
+    }
+#endif
+    if (base) snprintf(out, (size_t)cap, "%s+0x%llX (0x%llX)", file, (unsigned long long)(i->Identity - base), (unsigned long long)i->Identity);
+    else      snprintf(out, (size_t)cap, "%s (0x%llX, unloaded)", file, (unsigned long long)i->Identity);
+    return out;
 }
 
 void xplat_instance_set_fatal(int fatal)

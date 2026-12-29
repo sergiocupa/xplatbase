@@ -118,6 +118,19 @@ extern "C" {
 	// Modulo de onde ESTA copia veio.
 	XPLATBASE_API const char* xplat_instance_module(void);
 
+	// EVERY copy that started in this process, in order of arrival (one that was unloaded stays in
+	// the list: its memory may be in use). Fills up to 'max' and returns how many there are;
+	// 1 = single instance. Unlike xplat_instance_check, the FIRST copy also sees the ones that came
+	// later. Cheap: it can be called periodically.
+	XPLATBASE_API int  xplat_instance_list(XplatInstanceInfo* out, int max);
+
+	// Marker address of THIS copy (its Identity in the list).
+	XPLATBASE_API uint64 xplat_instance_id(void);
+
+	// Readable address, always terminated: "Xplatbase.dll+0x1A3F0 (0x7FFB12A4A3F0)". The address changes
+	// in every run (ASLR); file+offset is the same for a build. Only for copies of this process.
+	XPLATBASE_API const char* xplat_instance_text(const XplatInstanceInfo* i, char* out, int cap);
+
 	// Duplicata aborta o processo? Padrao: sim em Debug, nao em Release. O teste que provoca
 	// a duplicata de proposito desliga antes de carregar o modulo duplicado.
 	XPLATBASE_API void xplat_instance_set_fatal(int fatal);

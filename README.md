@@ -115,6 +115,22 @@ printf("this instance lives in %s
 ", xplat_instance_module());
 ```
 
+`xplat_instance_check` only answers yes in the copy that came **second**, and the main program is
+usually the first. The list is seen by every copy, so the host can watch for a plugin that brought
+its own, at any time:
+
+```c
+XplatInstanceInfo all[16];
+char text[160];
+int n = xplat_instance_list(all, 16);       // 1 = single
+for (int i = 0; i < n && i < 16; i++)
+    printf("%s from %s\n", xplat_instance_text(&all[i], text, sizeof text), all[i].Module);
+// Xplatbase.dll+0xDD10 (0x7FFB935BDD10) from C:\app\Xplatbase.dll
+```
+
+`file+offset` is the same in every run of a build; the address is not. A copy that was unloaded stays
+in the list, marked `unloaded`. `xplat_instance_id()` is the address of the calling copy.
+
 What happens on detection is a policy:
 
 | `XPLATBASE_DUPLICATE_FATAL` | behaviour |
