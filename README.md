@@ -34,7 +34,8 @@ The library **auto-initializes** on module load — you don't need to call
 anything before using it. The entry point is `platform_init()`, registered to run
 automatically:
 
-- **Windows/MSVC**: pointer in `.CRT$XCU` (before `main`).
+- **Windows/MSVC**: pointer in `.CRT$XCU` (before `main`). The linker is told to keep it, so it
+  also runs in Release (`/OPT:REF`).
 - **Linux/GCC-Clang**: `__attribute__((constructor))`.
 
 `platform_init()` validates UTF-8, brings up the event system, initializes the

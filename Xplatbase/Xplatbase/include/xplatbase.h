@@ -134,9 +134,23 @@ extern "C" {
 		#pragma comment(lib, "dbghelp.lib")
 
 
+        // Auto-inicializacao. O ponteiro tem de sobreviver ao Release: quando era 'static', ninguem
+        // o referenciava, o compilador (/O2 /GL) e o linker (/OPT:REF) o descartavam sem aviso e o
+        // processo subia sem pool e sem hooks -- em Debug funcionava. Agora o simbolo e externo,
+        // unico por modulo (selectany) por mais arquivos que incluam este header, e o /include
+        // obriga o linker a mante-lo. A funcao intermediaria deixa o valor constante tambem em C++
+        // com dllimport, onde o endereco de platform_init so e conhecido em execucao.
         #ifndef XPLATBASE_NO_AUTO_INIT
-	    #pragma section(".CRT$XCU", read)
-		    __declspec(allocate(".CRT$XCU")) static void (*init_ptr)() = platform_init;
+            static void __cdecl xplatbase_auto_init(void) { platform_init(); }
+
+            #ifdef _M_IX86
+                #pragma comment(linker, "/include:_xplatbase_auto_init_ptr")
+            #else
+                #pragma comment(linker, "/include:xplatbase_auto_init_ptr")
+            #endif
+
+            #pragma section(".CRT$XCU", read)
+            __declspec(allocate(".CRT$XCU")) __declspec(selectany) void (__cdecl* xplatbase_auto_init_ptr)(void) = xplatbase_auto_init;
         #endif
 
 	#else 
