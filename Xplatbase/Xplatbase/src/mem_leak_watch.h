@@ -78,6 +78,13 @@ extern "C" {
     /* Para o monitor e junta a thread. Seguro chamar mesmo se nao iniciado. */
     XPLATBASE_API void    mem_leak_watch_stop(void);
 
+    /* File the monitor writes to (the configured one, or the default). */
+    XPLATBASE_API const char* mem_leak_watch_log_path(void);
+
+    /* Changes the file with the monitor running (platform_init already started it, with the
+     * default). For more than one process in the same folder: by default they share one file. */
+    XPLATBASE_API void    mem_leak_watch_set_log_path(const char* path);
+
     /* Forca uma varredura agora (fora do timer) -- uso manual/teste. Nivel
      * decidido pelos mesmos limiares configurados. */
     XPLATBASE_API void    mem_leak_watch_scan_now(void);

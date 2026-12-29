@@ -497,6 +497,22 @@ static void mlw_run_scan(MlwLevel level)
 #endif
 }
 
+const char* mem_leak_watch_log_path(void)
+{
+    return g_cfg.log_path ? g_cfg.log_path : mlw_default_log_path();
+}
+
+void mem_leak_watch_set_log_path(const char* path)
+{
+    static char own[1024];
+    if (!path || !path[0]) return;
+    thread_mutex_lock_inline(&g_log_lock);
+    if (g_log_file) { fclose(g_log_file); g_log_file = NULL; }   /* the next line opens the new one */
+    snprintf(own, sizeof(own), "%s", path);
+    g_cfg.log_path = own;
+    thread_mutex_unlock_inline(&g_log_lock);
+}
+
 void mem_leak_watch_scan_now(void)
 {
     mlw_run_scan(MLW_WARN);
